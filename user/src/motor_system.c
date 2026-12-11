@@ -18,7 +18,6 @@
 #include "motor_debug.h"
 
 #define MOTOR_ENCODER_MAX_SAMPLE_AGE_MS  2U
-#define MOTOR_CURRENT_LOOP_CONTROL_BW_HZ 450.0f
 #define MOTOR_CURRENT_LOOP_MUSIC_BW_HZ  2000.0f
 
 /* 纯无感配置默认停在 Speed + HOST + 强拖启动的待命组合；这里只选择
@@ -176,14 +175,20 @@ uint8_t Motor_System_StartControl(void)
 #if !BOARD_SENSORED_CONTROL_ENABLE
     return 0U;
 #endif
-    if ((Motor_Parameters_IsReady() == 0U) ||
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    if ((BusVoltage_IsValid() == 0U) ||
+        (Motor_CurrentLoop_IsCurrentSenseReady() == 0U) ||
+        (Motor_Parameters_IsReady() == 0U) ||
         (g_fault_latched != 0U) ||
         ((Motor_System_EncoderRequired() != 0U) &&
          (Motor_Encoder_IsDataFresh(MOTOR_ENCODER_MAX_SAMPLE_AGE_MS) == 0U))) {
+        __set_PRIMASK(primask);
         return 0U;
     }
 
     g_run_requested = 1U;
+    __set_PRIMASK(primask);
     return 1U;
 }
 
@@ -285,6 +290,8 @@ MotorCommandResult Motor_System_HostStart(void)
 {
     int8_t direction;
     if (g_control_owner != MOTOR_OWNER_HOST) return MOTOR_CMD_NOT_OWNER;
+    if ((BusVoltage_IsValid() == 0U) ||
+        (Motor_CurrentLoop_IsCurrentSenseReady() == 0U)) return MOTOR_CMD_NOT_READY;
     if (g_motor_system.state == MOTOR_STATE_FAULT) return MOTOR_CMD_FAULT_ACTIVE;
     if (Motor_Parameters_IsBusy() != 0U) return MOTOR_CMD_BUSY;
     if ((g_control_mode >= MOTOR_CONTROL_FREE) &&
@@ -316,8 +323,11 @@ MotorCommandResult Motor_System_HostStart(void)
         }
         g_startup_phase = MOTOR_STARTUP_PHASE_IDLE;
     }
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
     if (Motor_System_StartControl() == 0U) {
         g_startup_phase = MOTOR_STARTUP_PHASE_IDLE;
+        __set_PRIMASK(primask);
         return MOTOR_CMD_NOT_READY;
     }
     g_torque_current_a = 0.0f;
@@ -331,6 +341,7 @@ MotorCommandResult Motor_System_HostStart(void)
         g_haptic_center_rad = g_continuous_angle_rad;
     }
     g_host_last_heartbeat_ms = HAL_GetTick();
+    __set_PRIMASK(primask);
     return MOTOR_CMD_OK;
 }
 
@@ -565,8 +576,10 @@ MotorCommandResult Motor_System_HostSetSpeed(float speed_rpm,
         (g_input_source != MOTOR_INPUT_HOST)) return MOTOR_CMD_INVALID_COMBINATION;
     if (g_motor_system.state != MOTOR_STATE_SENSORED_RUN) return MOTOR_CMD_NOT_RUNNING;
     if (!isfinite(speed_rpm)) return MOTOR_CMD_INVALID_VALUE;
-    if (speed_rpm > MOTOR_HOST_SPEED_MAX_RPM) speed_rpm = MOTOR_HOST_SPEED_MAX_RPM;
-    if (speed_rpm < -MOTOR_HOST_SPEED_MAX_RPM) speed_rpm = -MOTOR_HOST_SPEED_MAX_RPM;
+    const float speed_max_rpm = BusVoltage_GetControlVolts() *
+                                MOTOR_ROTOR_SPEED_CONSTANT_RPM_PER_V;
+    if (speed_rpm > speed_max_rpm) speed_rpm = speed_max_rpm;
+    if (speed_rpm < -speed_max_rpm) speed_rpm = -speed_max_rpm;
     if ((speed_rpm == 0.0f) ||
         ((g_host_speed_target_rpm * speed_rpm) < 0.0f)) {
         /* 停止或换向时清除旧方向积分，避免静摩擦挣脱后的反向冲击。 */
@@ -723,14 +736,18 @@ uint8_t Motor_System_ClearFault(void)
 
 uint8_t Motor_System_IdentifyAndSave(void)
 {
-    if ((Motor_Parameters_IsBusy() != 0U) ||
-        (Motor_Encoder_IsDataFresh(MOTOR_ENCODER_MAX_SAMPLE_AGE_MS) == 0U)) {
+    if (Motor_Encoder_IsDataFresh(MOTOR_ENCODER_MAX_SAMPLE_AGE_MS) == 0U) {
         return 0U;
     }
 
-    g_fault_latched = 0U;
-    g_run_requested = 1U;
-    return Motor_Parameters_IdentifyAndSave();
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    const uint8_t started = Motor_Parameters_IdentifyAndSave();
+    if (started != 0U) {
+        g_fault_latched = 0U;
+    }
+    __set_PRIMASK(primask);
+    return started;
 }
 
 uint8_t Motor_System_PlaySong(const MotorMusicNote *song,
@@ -816,7 +833,7 @@ static void Motor_System_TuneCurrentLoopBandwidth(float bandwidth_hz)
 
     Motor_CurrentLoop_AutoTunePIDWithBandwidth(id.resistance,
                                                id.inductance,
-                                               SYSTEM_BUS_VOLTAGE,
+                                               BusVoltage_GetControlVolts(),
                                                bandwidth_hz);
 }
 
@@ -849,6 +866,14 @@ static void Motor_System_ForceSafeStop(void)
 
 static void Motor_System_UpdateOperatingState(void)
 {
+    if ((BusVoltage_IsValid() == 0U) ||
+        (Motor_CurrentLoop_IsCurrentSenseReady() == 0U)) {
+        g_run_requested = 0U;
+        Motor_System_ForceSafeStop();
+        g_motor_system.state = MOTOR_STATE_STOPPED;
+        return;
+    }
+
     if (Motor_CurrentLoop_TakeAngleSourceFault() != 0U) {
         g_run_requested = 0U;
         Motor_System_ForceSafeStop();
@@ -1180,6 +1205,10 @@ static uint8_t Motor_System_RunForcedStartup1ms(int8_t identified_direction)
             g_startup_handover_initial_current =
                 Motor_CurrentLoop_HandoverToSensorless(
                     sensorless.electrical_angle_rad);
+            if (Motor_CurrentLoop_GetAngleSource() != MOTOR_ANGLE_SOURCE_SENSORLESS) {
+                g_startup_lock_stable_ms = 0U;
+                return 1U;
+            }
             speed_pid.out_max = g_host_iq_limit_a;
             speed_pid.out_min = -g_host_iq_limit_a;
             Motor_SpeedLoop_Preload(target_controller_rpm,
@@ -1468,6 +1497,18 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
     if (htim == &htim2)
     {
+        // 让 ADC1 电流环中断同时看到新的母线电压和 d/q 限幅。
+        const uint32_t primask = __get_PRIMASK();
+        __disable_irq();
+        BusVoltage_Update1ms();
+        if (BusVoltage_IsValid() != 0U) {
+            Motor_CurrentLoop_UpdateBusVoltageLimit(BusVoltage_GetControlVolts());
+        } else if (SVPWM_IsEnabled() != 0U) {
+            // 先关闭功率输出，再恢复 ADC1 中断和处理停机状态。
+            SVPWM_Disable();
+        }
+        __set_PRIMASK(primask);
+
         Motor_Parameters_ControlTask1ms();
         Motor_System_UpdateOperatingState();
         

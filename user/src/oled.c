@@ -4,7 +4,7 @@
 // I2C 位带延时，单位为微秒。
 void I2C_Delay(uint32_t us)
 {
-    uint32_t ticks = us * (SystemCoreClock / 1000000) / 10;
+    volatile uint32_t ticks = us * (SystemCoreClock / 1000000) / 10;
     while(ticks--);
 }
 

@@ -3,7 +3,9 @@
 #include "board_profile.h"
 #include "motor_config.h"
 #include "motor_current_loop.h"
+#include "svpwm.h"
 #include "tim.h"
+#include "user_io.h"
 #include <math.h>
 #include <stddef.h>
 // #include "motor_current_loop.h" // 后续可能需要调用开环输出电压/电流的接口
@@ -57,7 +59,7 @@ static float Motor_Identify_NormalizeAngle(float angle)
 
 static void Motor_Identify_Fail(void)
 {
-    Motor_OpenLoop_Drive(0.0f, 0.0f);
+    SVPWM_Disable();
     g_identify_timer = 0U;
     g_identify_state = IDENTIFY_STATE_ERROR;
 }
@@ -91,6 +93,9 @@ void Motor_Identify_Start(void)
 #if !BOARD_SENSORED_CONTROL_ENABLE
     return;
 #endif
+    if (BusVoltage_IsValid() == 0U) {
+        return;
+    }
     if (g_identify_state == IDENTIFY_STATE_IDLE ||
         g_identify_state == IDENTIFY_STATE_DONE ||
         g_identify_state == IDENTIFY_STATE_ERROR)
@@ -169,10 +174,14 @@ void Motor_Identify_UseResult(const MotorIdentifiedParams *params)
 // 目的：算出电机的真实电阻。因为只有知道了电阻，后续强拖时才知道给多大的电压是安全的，避免电机烧毁。
 static void Identify_MeasureR(void)
 {
-    // 幅值 200 在当前固定 15V 母线下对应约 3V 相电压，电阻仍通过实测电流计算。
-    // 幅值 200 对应占空比 200/1000
-    const float test_amplitude = 200.0f; 
-    const float bus_voltage = SYSTEM_BUS_VOLTAGE; 
+    // 按母线电压将 3 V 测试目标换算为千分比幅值，再限制开环占空比。
+    const float bus_voltage = BusVoltage_GetControlVolts();
+    float test_amplitude = (3.0f / bus_voltage) * 1000.0f;
+    if (test_amplitude < 50.0f) {
+        test_amplitude = 50.0f;
+    } else if (test_amplitude > 300.0f) {
+        test_amplitude = 300.0f;
+    }
 
     // 电压加载在 Alpha 轴 (也就是 U 相)，角度设为 MOTOR_HALF_PI (90度)
     // 此时 U 相占空比最高，V/W 相占空比相等且较低。
@@ -400,6 +409,14 @@ static void Identify_UvwAndPoles(void)
 // 辨识状态机轮询任务
 void Motor_Identify_Task(void)
 {
+    if (g_identify_state != IDENTIFY_STATE_IDLE &&
+        g_identify_state != IDENTIFY_STATE_DONE &&
+        g_identify_state != IDENTIFY_STATE_ERROR &&
+        BusVoltage_IsValid() == 0U) {
+        Motor_Identify_Fail();
+        return;
+    }
+
     switch (g_identify_state)
     {
         case IDENTIFY_STATE_IDLE:

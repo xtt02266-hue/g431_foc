@@ -1,6 +1,6 @@
 #include "svpwm.h"
-#include "motor_config.h"
 #include "tim.h"
+#include "user_io.h"
 #include <math.h>
 #include <stddef.h>
 // SVPWM 全局状态实例。
@@ -33,7 +33,7 @@ void SVPWM_Init(void)
     g_svpwm.duty_c = 0.5f;
     g_svpwm.v_alpha = 0.0f;
     g_svpwm.v_beta = 0.0f;
-    g_svpwm.v_bus   = SYSTEM_BUS_VOLTAGE;   // 默认 SYSTEM_BUS_VOLTAGE 母线
+    g_svpwm.v_bus   = BusVoltage_GetControlVolts();
     g_svpwm.mod_index = 0.0f;
     g_svpwm.enabled = 0;
 
@@ -42,7 +42,7 @@ void SVPWM_Init(void)
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, half_arr);
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, half_arr);
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_3, half_arr);
-    __HAL_TIM_MOE_DISABLE(&htim1);
+    __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(&htim1);
 }
 
 // ---------------------------------------------------------
@@ -51,10 +51,17 @@ void SVPWM_Init(void)
 // ---------------------------------------------------------
 void SVPWM_SetVoltage(float v_alpha, float v_beta, float v_bus)
 {
+    if (!isfinite(v_alpha) || !isfinite(v_beta))
+    {
+        v_alpha = 0.0f;
+        v_beta = 0.0f;
+    }
+
     // 记录输入（供外部调试查看）
     g_svpwm.v_alpha = v_alpha;
     g_svpwm.v_beta  = v_beta;
-    g_svpwm.v_bus   = (v_bus > 0.1f) ? v_bus : SYSTEM_BUS_VOLTAGE;
+    g_svpwm.v_bus   = (isfinite(v_bus) && v_bus > 0.1f)
+                      ? v_bus : BusVoltage_GetControlVolts();
 
     if (!g_svpwm.enabled)
     {
@@ -183,21 +190,19 @@ uint8_t SVPWM_IsEnabled(void)
     return g_svpwm.enabled;
 }
 
-/* 禁用 SVPWM 输出：先把比较值复位到中点，再关闭高级定时器 MOE。
- * 仅写三相 50% 会形成同步零矢量并产生动态制动；关闭 MOE 后六路栅极
- * 输出回到配置的 RESET 空闲态，STOP/故障路径改为滑行而不是主动急停。 */
+/* 立即关闭 TIM1 主输出，并将三相比较值复位到中点，供下次使能使用。 */
 void SVPWM_Disable(void)
 {
     uint32_t primask = __get_PRIMASK();
 
     __disable_irq();
+    __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(&htim1);
     g_svpwm.enabled = 0U;
 
     uint32_t half_arr = SVPWM_ARR / 2U;
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, half_arr);
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, half_arr);
     __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_3, half_arr);
-    __HAL_TIM_MOE_DISABLE(&htim1);
 
     g_svpwm.duty_a = 0.5f;
     g_svpwm.duty_b = 0.5f;

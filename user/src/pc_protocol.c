@@ -9,6 +9,7 @@
 #include "motor_sensorless.h"
 #include "motor_angle_reference.h"
 #include "pc_transport.h"
+#include "user_io.h"
 #include <math.h>
 #include <string.h>
 
@@ -125,11 +126,14 @@ static uint16_t build_status(uint8_t *p)
 #endif
     if ((encoder_required != 0U) && (p[10] == 0U)) faults |= 1U;
     if (p[9] == (uint8_t)MOTOR_PARAMETERS_ERROR) faults |= 2U;
+    if (BusVoltage_IsValid() == 0U) faults |= 0x04U;
     put_u32(&p[12],faults); p[16]=0U; p[17]=(uint8_t)s.angle_source;
     p[18]=(uint8_t)s.startup_mode; p[19]=(uint8_t)s.startup_phase;
     put_u32(&p[20],s.config_revision); put_f32(&p[24],s.iq_limit_a);
     put_u32(&p[28],s_crc_errors); put_u32(&p[32],s_overflows);
-    put_u32(&p[36],s_telemetry_drops); return 40U;
+    put_u32(&p[36],s_telemetry_drops);
+    put_f32(&p[40], BusVoltage_GetMeasuredVolts());
+    return 44U;
 }
 
 static void response(uint16_t seq, uint8_t cmd, MotorCommandResult result,
@@ -176,7 +180,7 @@ static void handle_command(uint16_t seq, const uint8_t *p, uint16_t n)
     if (cmd == CMD_HELLO) {
         if (bn != 0U) r=MOTOR_CMD_INVALID_LENGTH;
         else {
-            out[0]=1U; out[1]=4U; out[2]=0U; put_u16(&out[3],4U);
+            out[0]=1U; out[1]=4U; out[2]=0U; put_u16(&out[3],9U);
             put_u32(&out[5],HAL_GetUIDw0()); put_u32(&out[9],HAL_GetUIDw1()); put_u32(&out[13],HAL_GetUIDw2());
             put_u32(&out[17],0xFFU); put_u32(&out[21],0xFFU);
             put_f32(&out[25],MOTOR_TORQUE_CURRENT_LIMIT_A); put_f32(&out[29],MOTOR_HOST_DEFAULT_IQ_LIMIT_A);
@@ -195,7 +199,8 @@ static void handle_command(uint16_t seq, const uint8_t *p, uint16_t n)
         r=MOTOR_CMD_NOT_OWNER;
     } else if (cmd == CMD_IDENTIFY) {
         if (bn != 0U) r=MOTOR_CMD_INVALID_LENGTH;
-        else if (Motor_Encoder_IsDataFresh(2U) == 0U) r=MOTOR_CMD_NOT_READY;
+        else if ((BusVoltage_IsValid() == 0U) ||
+                 (Motor_Encoder_IsDataFresh(2U) == 0U)) r=MOTOR_CMD_NOT_READY;
         else r=Motor_Parameters_IdentifyAndSave() ? MOTOR_CMD_OK : MOTOR_CMD_BUSY;
     } else if (cmd == CMD_RELEASE) {
         Motor_System_ReleaseHost(); s_token=0U;
@@ -385,63 +390,53 @@ void PC_Protocol_Task(void)
     }
     uint32_t now=HAL_GetTick();
     if ((uint32_t)(now-s_last_status_ms)>=100U) {
-        uint8_t p[40]; s_last_status_ms=now;
+        uint8_t p[44]; s_last_status_ms=now;
         (void)queue_frame(TYPE_STATUS,++s_status_seq,p,build_status(p),0U);
     }
 }
 
 void PC_Protocol_SendTelemetry(void)
 {
-    uint8_t p[122];
+    /* Schema 9：精简纯无感遥测（16 路有效通道，共 74 字节，关闭电位器/编码器/摩擦/齿槽等无效通道）。 */
+    uint8_t p[74];
     MotorControlSnapshot s;
     MotorSensorlessOutput sensorless;
     MotorCurrentParams current_params;
     MotorCurrentTelemetrySnapshot current;
-    float reference_electrical_angle_rad = 0.0f;
     float iv_a;
     float iu_adc_volts;
     float iw_adc_volts;
-    uint8_t reference_valid;
 
     Motor_System_GetControlSnapshot(&s);
     sensorless = Motor_Sensorless_GetOutput();
     current_params = Motor_CurrentLoop_GetParams();
     current = Motor_CurrentLoop_GetTelemetrySnapshot();
-    reference_valid = Motor_AngleReference_GetElectricalAngle(
-        current_params.pole_pairs,
-        current_params.uvw_dir,
-        current_params.zero_angle_offset,
-        &reference_electrical_angle_rad);
 
-    /* Hardware has two current-sense amplifiers (U/W).  V is reconstructed
-     * from the balanced three-phase relationship so the host can compare all
-     * three phase currents while the two amplifier output voltages expose an
-     * offset, saturation, or dead channel directly. */
     iv_a = -current.sample.iu_a - current.sample.iw_a;
     iu_adc_volts = ((float)current.sample.iu_raw * current_params.vref_volts) /
                    current_params.adc_max;
     iw_adc_volts = ((float)current.sample.iw_raw * current_params.vref_volts) /
                    current_params.adc_max;
 
-    put_u16(&p[0],6U); put_u32(&p[2],HAL_GetTick()); put_u32(&p[6],++s_sample_seq);
-    float values[28] = { Motor_System_GetDebugPotTarget(), current.pi_q_target,
-        current.park.q, current.park.d, g_motor_system.run_data.speed_rpm,
-        current.pi_q_output, (float)Motor_Encoder_GetRawAngle()*MOTOR_ENCODER_RAD_PER_COUNT,
-        s.continuous_angle_rad, current.target_q, s.relative_center_angle_rad,
-        s.target_speed_rpm, s.speed_loop_iq_a, s.friction_iq_a,
-        s.speed_loop_iq_a + s.friction_iq_a, s.cogging_iq_a,
-        s.cogging_effective_gain, (float)s.cogging_table_revision,
-        (float)(s.cogging_table_crc & 0xFFFFU),
-        (float)(s.cogging_table_crc >> 16U),
+    put_u16(&p[0],9U); put_u32(&p[2],HAL_GetTick()); put_u32(&p[6],++s_sample_seq);
+    float values[16] = {
+        current.pi_q_target,
+        current.park.q,
+        current.park.d,
+        g_motor_system.run_data.speed_rpm,
+        current.pi_q_output,
+        current.target_q,
+        s.target_speed_rpm,
+        s.speed_loop_iq_a,
         sensorless.electrical_angle_rad,
-        reference_electrical_angle_rad,
         (float)sensorless.valid,
-        (float)reference_valid,
         current.sample.iu_a,
         iv_a,
         current.sample.iw_a,
         iu_adc_volts,
-        iw_adc_volts };
+        iw_adc_volts,
+        BusVoltage_GetMeasuredVolts()
+    };
     memcpy(&p[10],values,sizeof(values));
     if (queue_frame(TYPE_TELEMETRY,++s_telemetry_seq,p,sizeof(p),0U)==0U) ++s_telemetry_drops;
 }

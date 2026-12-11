@@ -5,29 +5,35 @@
 // 全局软硬件核心参数配置区
 // -----------------------------------------
 // 电机型号：3508（减速器已拆除）；下列输出轴规格换算为电机轴参数使用。
-// 当前仍使用固定 15V 电源；电机额定 24V 不等于实际母线电压。
-// 更换供电电压时须同步修改，供电压降不会被软件自动补偿。
-#define SYSTEM_BUS_VOLTAGE    15.0f
+// 控制使用 PB2 实测母线电压；无主电或采样无效时使用默认值防止除零。
+#define SYSTEM_BUS_VOLTAGE          15.0f
+#define BUS_VOLTAGE_R_TOP_OHM        300000.0f
+#define BUS_VOLTAGE_R_BOT_OHM        13000.0f
+#define BUS_VOLTAGE_DIVIDER_RATIO \
+    ((BUS_VOLTAGE_R_TOP_OHM + BUS_VOLTAGE_R_BOT_OHM) / BUS_VOLTAGE_R_BOT_OHM)
+#define BUS_VOLTAGE_VREF_VOLTS       3.3f
+#define BUS_VOLTAGE_ADC_MAX          4095.0f
+#define BUS_VOLTAGE_MIN_VALID_V      4.0f
+#define BUS_VOLTAGE_LPF_ALPHA        0.015f
 #define MOTOR_OUTPUT_SPEED_CONSTANT_RPM_PER_V 24.48f
 #define MOTOR_GEAR_RATIO                    (3591.0f / 187.0f)
 #define MOTOR_ROTOR_SPEED_CONSTANT_RPM_PER_V \
     (MOTOR_OUTPUT_SPEED_CONSTANT_RPM_PER_V * MOTOR_GEAR_RATIO)
-#define MOTOR_THEORETICAL_MAX_RPM \
-    (SYSTEM_BUS_VOLTAGE * MOTOR_ROTOR_SPEED_CONSTANT_RPM_PER_V)
-#define MOTOR_NOMINAL_PHASE_RESISTANCE_OHM 0.194f
-#define MOTOR_NOMINAL_PHASE_INDUCTANCE_H   0.000097f
+#define MOTOR_NOMINAL_PHASE_RESISTANCE_OHM 0.097f
+#define MOTOR_NOMINAL_PHASE_INDUCTANCE_H   0.0000485f
 #define MOTOR_NOMINAL_POLE_PAIRS           7U
 #define MOTOR_NOMINAL_UVW_DIRECTION        1
 // -----------------------------------------
 
-#define MOTOR_TORQUE_CURRENT_LIMIT_A   1.5f // 力矩给定最终换算出的 Iq 绝对值上限，单位 A
-#define MOTOR_HOST_DEFAULT_IQ_LIMIT_A  1.00f // 上位机接管时的默认运行限流；仍受 1.5 A 硬上限约束
+#define MOTOR_TORQUE_CURRENT_LIMIT_A   6.0f // 力矩给定最终换算出的 Iq 绝对值上限，单位 A（硬件满量程 ±8.25 A）
+#define MOTOR_HOST_DEFAULT_IQ_LIMIT_A  3.50f // 上位机接管时的默认运行限流；仍受 4.0 A 硬上限约束
 #define MOTOR_HOST_HEARTBEAT_TIMEOUT_MS 500U
 #define MOTOR_IQ_SLEW_A_PER_S          1.0f
-#define MOTOR_HOST_SPEED_MAX_RPM       MOTOR_THEORETICAL_MAX_RPM
+#define MOTOR_HOST_SPEED_MAX_RPM       12000.0f // 齿槽补偿配置校验上限
 #define MOTOR_HOST_SPEED_SLEW_RPM_PER_S 1000.0f
-/* Speed闭环需要及时从驱动切换到制动；Free触觉仍使用上面的柔和斜率。 */
-#define MOTOR_SPEED_IQ_SLEW_A_PER_S    5.0f
+/* Speed闭环需要及时从驱动切换到制动；Free触觉仍使用上面的柔和斜率。
+ * 过小的斜率会在大扰动时引入百毫秒级相位滞后，导致速度环进入低频极限环振荡。 */
+#define MOTOR_SPEED_IQ_SLEW_A_PER_S    150.0f
 /* 无感强拖启动：缩短低速找位阶段；250 rpm 交接门槛保持不变。
  * 无编码器时仍可能有一次转子定向动作，不能保证任意初始角度零抖动。 */
 #define MOTOR_SENSORLESS_STARTUP_ALIGN_MS          250U
@@ -35,8 +41,8 @@
 #define MOTOR_SENSORLESS_STARTUP_LOCK_TIMEOUT_MS  2000U
 #define MOTOR_SENSORLESS_LOCK_STABLE_MS             100U
 #define MOTOR_SENSORLESS_HANDOVER_BLEND_MS           100U
-#define MOTOR_SENSORLESS_STARTUP_CURRENT_A        0.40f
-#define MOTOR_SENSORLESS_HANDOVER_DEFAULT_RPM     250.0f
+#define MOTOR_SENSORLESS_STARTUP_CURRENT_A        0.75f
+#define MOTOR_SENSORLESS_HANDOVER_DEFAULT_RPM     300.0f
 #define MOTOR_SENSORLESS_HANDOVER_MIN_RPM         100.0f
 #define MOTOR_SENSORLESS_HANDOVER_MAX_RPM         600.0f
 #define MOTOR_PARAMETERS_AUTO_IDENTIFY 0
@@ -44,8 +50,12 @@
 #define MOTOR_OUTPUT_TORQUE_CONSTANT_NM_PER_A 0.3f
 #define MOTOR_TORQUE_CONSTANT_NM_PER_A \
     (MOTOR_OUTPUT_TORQUE_CONSTANT_NM_PER_A / MOTOR_GEAR_RATIO)
-/* 20 kHz ADC 电流采样一阶低通系数；恢复到 0.25 以减小高速相位滞后。 */
-#define MOTOR_CURRENT_ADC_FILTER_ALPHA 0.25f
+/* 20 kHz 电流采样轻度低通：压制单拍采样毛刺，同时保持约 1 拍极低相位滞后。 */
+#define MOTOR_CURRENT_ADC_FILTER_ALPHA 0.5f
+#define MOTOR_CURRENT_LOOP_CONTROL_BW_HZ 300.0f
+/* 按无减速箱 3508 转子反电动势常数 Kv=470.1 rpm/V 折算相磁链峰值（实测约 1.73 mWb）。 */
+#define MOTOR_NOMINAL_FLUX_LINKAGE_WB 0.00168f
+#define MOTOR_SENSORLESS_PHASE_COMP_CYCLES 1.5f
 /* 保留旧宏供现有代码兼容；运行时由 MotorInputSource 决定 POT/HOST。 */
 #define MOTOR_TORQUE_USE_POT           1
 #define MOTOR_TORQUE_POT_CENTER        2047.5f // 12 位 ADC 的中点，对应零力矩

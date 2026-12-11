@@ -8,6 +8,7 @@
 #include "svpwm.h"
 #include "stm32g4xx_hal.h"
 #include "motor_config.h"
+#include "user_io.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -224,20 +225,21 @@ uint8_t Motor_Parameters_IdentifyAndSave(void)
 #if !BOARD_SENSORED_CONTROL_ENABLE
     return 0U;
 #endif
-    uint32_t primask;
-    MotorIdentifyState identify_state = Motor_Identify_GetState();
-    MotorParametersStatus status = g_parameters_status;
+    const uint32_t primask = __get_PRIMASK();
 
-    if ((status == MOTOR_PARAMETERS_IDENTIFYING) ||
+    __disable_irq();
+    const MotorIdentifyState identify_state = Motor_Identify_GetState();
+    const MotorParametersStatus status = g_parameters_status;
+    if ((BusVoltage_IsValid() == 0U) ||
+        (status == MOTOR_PARAMETERS_IDENTIFYING) ||
         (status == MOTOR_PARAMETERS_SAVE_PENDING) ||
         !((identify_state == IDENTIFY_STATE_IDLE) ||
           (identify_state == IDENTIFY_STATE_DONE) ||
           (identify_state == IDENTIFY_STATE_ERROR))) {
+        __set_PRIMASK(primask);
         return 0U;
     }
 
-    primask = __get_PRIMASK();
-    __disable_irq();
     Motor_Music_Stop();
     Motor_Sensorless_Enable(0U);
     g_foc_state.target_d = 0.0f;
@@ -252,9 +254,7 @@ uint8_t Motor_Parameters_IdentifyAndSave(void)
 
     g_parameters_status = MOTOR_PARAMETERS_IDENTIFYING;
     Motor_Identify_Start();
-    if (primask == 0U) {
-        __enable_irq();
-    }
+    __set_PRIMASK(primask);
     return 1U;
 }
 
@@ -272,7 +272,6 @@ void Motor_Parameters_ControlTask1ms(void)
     if (identify_state == IDENTIFY_STATE_DONE) {
         g_parameters_status = MOTOR_PARAMETERS_SAVE_PENDING;
     } else if (identify_state == IDENTIFY_STATE_ERROR) {
-        SVPWM_Disable();
         g_parameters_status = MOTOR_PARAMETERS_ERROR;
     }
 }

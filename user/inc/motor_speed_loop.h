@@ -22,7 +22,7 @@ extern MotorSpeedEstimator speed_est;
  * 输入误差单位为机械 RPM，输出单位为 q 轴电流 A。
  */
 #define MOTOR_SPEED_PID_KP          0.004f
-#define MOTOR_SPEED_PID_KI          0.003f
+#define MOTOR_SPEED_PID_KI          0.015f
 #define MOTOR_SPEED_PID_KD          0.0f
 #define MOTOR_SPEED_PID_OUT_MAX     3.0f
 #define MOTOR_SPEED_PID_OUT_MIN     -3.0f

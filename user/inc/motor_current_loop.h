@@ -16,7 +16,7 @@
 
 // 分流电阻值（Ω）。
 #ifndef MOTOR_CURRENT_SHUNT_OHMS
-#define MOTOR_CURRENT_SHUNT_OHMS 0.016f
+#define MOTOR_CURRENT_SHUNT_OHMS 0.01f
 #endif
 
 // 放大器增益。
@@ -37,8 +37,6 @@
 #define MOTOR_CURRENT_PID_D_KP       1.0f
 #define MOTOR_CURRENT_PID_D_KI       1000.0f
 #define MOTOR_CURRENT_PID_D_KD       0.0f
-#define MOTOR_CURRENT_PID_D_OUT_MAX  8.3f   // SVPWM 线性区最大相电压 = 12V/√3 × 0.95
-#define MOTOR_CURRENT_PID_D_OUT_MIN -8.3f
 #endif
 
 // q 轴电流环 PID 默认参数。
@@ -46,8 +44,6 @@
 #define MOTOR_CURRENT_PID_Q_KP       1.0f
 #define MOTOR_CURRENT_PID_Q_KI       1000.0f
 #define MOTOR_CURRENT_PID_Q_KD       0.0f
-#define MOTOR_CURRENT_PID_Q_OUT_MAX  8.3f
-#define MOTOR_CURRENT_PID_Q_OUT_MIN -8.3f
 #endif
 
 // 电流采样参数。
@@ -133,6 +129,10 @@ extern MotorCurrentLoopState g_foc_state;
 
 // 初始化电流环模块。
 void Motor_CurrentLoop_Init(void);
+void Motor_CurrentLoop_SetCurrentSenseReady(uint8_t ready);
+uint8_t Motor_CurrentLoop_IsCurrentSenseReady(void);
+// 更新 PI 的母线电压上限，积分由快速环按可用的 d/q 电压余量反算。
+void Motor_CurrentLoop_UpdateBusVoltageLimit(float bus_voltage);
 // 设置所有参数。
 void Motor_CurrentLoop_SetParams(MotorCurrentParams params);
 // 设置电机辨识参数 (把 motor_identify 辨识出的参数灌入给 FOC)
@@ -142,7 +142,7 @@ void Motor_CurrentLoop_Enable(uint8_t enable);
 uint8_t Motor_CurrentLoop_IsEnabled(void);
 void Motor_CurrentLoop_SetAngleSource(MotorAngleSource source);
 MotorAngleSource Motor_CurrentLoop_GetAngleSource(void);
-/* 原子地旋转目标电流和PI积分状态，并切换到无感坐标系。 */
+/* 原子地切换无感坐标系并预置积分，首拍沿用交接前的定子电压指令。 */
 MotorParkFrame Motor_CurrentLoop_HandoverToSensorless(float electrical_angle_rad);
 void Motor_CurrentLoop_SetOpenLoopElectricalAngle(float angle_rad);
 void Motor_CurrentLoop_SetOpenLoopElectricalSpeed(float speed_rad_s);
